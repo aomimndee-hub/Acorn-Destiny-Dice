@@ -5,6 +5,33 @@
     <link rel="icon" type="image/png" href="/logo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Acorn Destiny Dice</title>
+    <script>
+      /* Temporary: show errors on screen so they can be read on a phone */
+      (function () {
+        function show(text) {
+          var d = document.createElement("pre");
+          d.style.cssText =
+            "position:fixed;left:0;right:0;top:0;max-height:100%;overflow:auto;z-index:99999;background:#400;color:#fff;font:12px monospace;padding:8px;margin:0;white-space:pre-wrap";
+          d.textContent = text;
+          document.documentElement.appendChild(d);
+        }
+        window.addEventListener(
+          "error",
+          function (e) {
+            var t = e.target;
+            if (t && (t.src || t.href)) {
+              show("LOAD FAILED: " + (t.src || t.href));
+            } else {
+              show("ERROR: " + e.message + "\n" + e.filename + ":" + e.lineno);
+            }
+          },
+          true
+        );
+        window.addEventListener("unhandledrejection", function (e) {
+          show("PROMISE: " + (e.reason && (e.reason.stack || e.reason.message || e.reason)));
+        });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
