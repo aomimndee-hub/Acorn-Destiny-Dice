@@ -12,6 +12,8 @@ import { FairnessTesterButton } from "../tests/FairnessTesterButton";
 
 import { PluginGate } from "../plugin/PluginGate";
 import { DiceRollSync } from "../plugin/DiceRollSync";
+import { RigSync } from "../rig/RigSync";
+import { RigControls } from "../rig/RigControls";
 import { PartyTrays } from "../plugin/PartyTrays";
 import { ResizeObserver as PluginResizeObserver } from "../plugin/ResizeObserver";
 
@@ -37,6 +39,8 @@ export function Sidebar() {
         <PluginGate>
           <Divider flexItem sx={{ mx: 1 }} />
           <DiceRollSync />
+          <RigSync />
+          <RigControls />
           <PartyTrays />
           <PluginResizeObserver />
         </PluginGate>
