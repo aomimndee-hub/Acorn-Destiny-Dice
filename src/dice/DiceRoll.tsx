@@ -13,6 +13,7 @@ import { useDebugStore } from "../debug/store";
 export function DiceRoll({
   roll,
   rollThrows,
+  rollTargets,
   onRollFinished,
   finishedTransforms,
   transformsRef,
@@ -20,6 +21,8 @@ export function DiceRoll({
 }: {
   roll: DiceRollType;
   rollThrows: Record<string, DiceThrow>;
+  /** Numbers that must end up facing up for rigged dice (by die id) */
+  rollTargets?: Record<string, number>;
   onRollFinished?: (
     id: string,
     number: number,
@@ -104,6 +107,7 @@ export function DiceRoll({
               key={die.id}
               die={die}
               dieThrow={dieThrow}
+              target={rollTargets?.[die.id]}
               onRollFinished={onRollFinished}
               fixedTransform={fixedTransform}
             >

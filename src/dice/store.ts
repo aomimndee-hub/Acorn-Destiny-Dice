@@ -10,6 +10,8 @@ import { DiceTransform } from "../types/DiceTransform";
 import { getRandomDiceThrow } from "../helpers/DiceThrower";
 import { generateDiceId } from "../helpers/generateDiceId";
 import { DiceThrow } from "../types/DiceThrow";
+import { Dice } from "../types/Dice";
+import { assignTargets, getRuleForMe } from "../rig/rig";
 
 interface DiceRollState {
   roll: DiceRoll | null;
@@ -27,6 +29,11 @@ interface DiceRollState {
    * A mapping from the die ID to its initial roll throw state.
    */
   rollThrows: Record<string, DiceThrow>;
+  /**
+   * A mapping from the die ID to the number (locator value) that must end up
+   * facing up. Only dice that are rigged by the GM have an entry.
+   */
+  rollTargets: Record<string, number>;
   startRoll: (roll: DiceRoll, speedMultiplier?: number) => void;
   clearRoll: (ids?: string) => void;
   /** Reroll select ids of dice or reroll all dice by passing `undefined` */
@@ -40,12 +47,14 @@ export const useDiceRollStore = create<DiceRollState>()(
     rollValues: {},
     rollTransforms: {},
     rollThrows: {},
+    rollTargets: {},
     startRoll: (roll, speedMultiplier?: number) =>
       set((state) => {
         state.roll = roll;
         state.rollValues = {};
         state.rollTransforms = {};
         state.rollThrows = {};
+        state.rollTargets = assignTargets(roll as Dice, getRuleForMe());
         // Set all values to null
         const dice = getDieFromDice(roll);
         for (const die of dice) {
@@ -60,18 +69,31 @@ export const useDiceRollStore = create<DiceRollState>()(
         state.rollValues = {};
         state.rollTransforms = {};
         state.rollThrows = {};
+        state.rollTargets = {};
       }),
     reroll: (ids, manualThrows) => {
       set((state) => {
         if (state.roll) {
+          const rerolledIds: string[] = [];
           rerollDraft(
             state.roll,
             ids,
             manualThrows,
             state.rollValues,
             state.rollTransforms,
-            state.rollThrows
+            state.rollThrows,
+            state.rollTargets,
+            rerolledIds
           );
+          // Decide the rigged values for the newly rolled dice
+          const targets = assignTargets(
+            state.roll as unknown as Dice,
+            getRuleForMe(),
+            rerolledIds
+          );
+          for (const [id, value] of Object.entries(targets)) {
+            state.rollTargets[id] = value;
+          }
         }
       });
     },
@@ -91,7 +113,9 @@ function rerollDraft(
   manualThrows: Record<string, DiceThrow> | undefined,
   rollValues: WritableDraft<Record<string, number | null>>,
   rollTransforms: WritableDraft<Record<string, DiceTransform | null>>,
-  rollThrows: WritableDraft<Record<string, DiceThrow>>
+  rollThrows: WritableDraft<Record<string, DiceThrow>>,
+  rollTargets: WritableDraft<Record<string, number>>,
+  rerolledIds: string[]
 ) {
   for (let dieOrDice of diceRoll.dice) {
     if (isDie(dieOrDice)) {
@@ -99,9 +123,11 @@ function rerollDraft(
         delete rollValues[dieOrDice.id];
         delete rollTransforms[dieOrDice.id];
         delete rollThrows[dieOrDice.id];
+        delete rollTargets[dieOrDice.id];
         const manualThrow = manualThrows?.[dieOrDice.id];
         const id = generateDiceId();
         dieOrDice.id = id;
+        rerolledIds.push(id);
         rollValues[id] = null;
         rollTransforms[id] = null;
         if (manualThrow) {
@@ -117,7 +143,9 @@ function rerollDraft(
         manualThrows,
         rollValues,
         rollTransforms,
-        rollThrows
+        rollThrows,
+        rollTargets,
+        rerolledIds
       );
     }
   }

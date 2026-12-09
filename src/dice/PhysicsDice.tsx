@@ -25,8 +25,53 @@ const AUDIO_COOLDOWN = 200;
 /** Force stop the physics roll after 5 seconds */
 const MAX_ROLL_TIME = 5000;
 
+/** Only start steering a rigged die once it is moving slower than this */
+const ASSIST_START_SPEED = 1.0;
+/** Wait this long (ms) after the throw before a rigged die gets steered */
+const ASSIST_DELAY = 600;
+/** How much of the remaining rotation is applied every frame (0-1) */
+const ASSIST_RATE = 0.12;
+/** Dot product between the target face and "up" needed to finish a rigged roll */
+const ASSIST_ALIGNED_DOT = 0.9995;
+
 function magnitude({ x, y, z }: { x: number; y: number; z: number }) {
   return Math.sqrt(x * x + y * y + z * z);
+}
+
+const meshPosition = new THREE.Vector3();
+const locatorPosition = new THREE.Vector3();
+const worldUp = new THREE.Vector3(0, 1, 0);
+const deltaQuaternion = new THREE.Quaternion();
+const bodyQuaternion = new THREE.Quaternion();
+
+/**
+ * Find the body rotation that places the face with the number `target`
+ * facing straight up. Also returns how well the face is currently aligned
+ * (1 = perfectly facing up).
+ */
+function getTargetRotation(
+  group: THREE.Group,
+  rotation: { x: number; y: number; z: number; w: number },
+  target: number
+): { goal: THREE.Quaternion; dot: number } | null {
+  const mesh = group.getObjectByName("dice")?.children[0];
+  if (!mesh) {
+    return null;
+  }
+  const locator = mesh.children.find(
+    (child) => parseInt(child.name.slice(12)) === target
+  );
+  if (!locator) {
+    return null;
+  }
+  mesh.getWorldPosition(meshPosition);
+  locator.getWorldPosition(locatorPosition);
+  locatorPosition.sub(meshPosition).normalize();
+  const dot = locatorPosition.dot(worldUp);
+  deltaQuaternion.setFromUnitVectors(locatorPosition, worldUp);
+  bodyQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+  const goal = deltaQuaternion.clone().multiply(bodyQuaternion);
+  return { goal, dot };
 }
 
 type Vector3Array = [number, number, number];
@@ -34,6 +79,7 @@ type Vector3Array = [number, number, number];
 export function PhysicsDice({
   die,
   dieThrow,
+  target,
   onRollFinished,
   children,
   fixedTransform,
@@ -41,6 +87,8 @@ export function PhysicsDice({
 }: JSX.IntrinsicElements["group"] & {
   die: Die;
   dieThrow: DiceThrow;
+  /** The number that must end up facing up (when this die is rigged) */
+  target?: number;
   onRollFinished?: (
     id: string,
     number: number,
@@ -75,6 +123,9 @@ export function PhysicsDice({
   });
 
   const lockedRef = useRef(false);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const mountTimeRef = useRef(performance.now());
   const lockDice = useCallback(() => {
     const rigidBody = rigidBodyRef.current;
     if (rigidBody) {
@@ -99,11 +150,43 @@ export function PhysicsDice({
         const speed = magnitude(linVel) + magnitude(angVel);
         // Ensure that the dice is in the tray
         const validPosition = rigidBody.translation().y < 1.5;
+        const riggedTarget = targetRef.current;
+        // A rigged die isn't finished until the target face is facing up
+        if (!ignorePhysics && riggedTarget !== undefined) {
+          const aligned = getTargetRotation(
+            group,
+            rigidBody.rotation(),
+            riggedTarget
+          );
+          if (aligned && aligned.dot < ASSIST_ALIGNED_DOT) {
+            return;
+          }
+        }
         if (
           ignorePhysics ||
           (speed < MIN_ROLL_FINISHED_SPEED && validPosition)
         ) {
-          const value = getValueFromDiceGroup(group);
+          let value = getValueFromDiceGroup(group);
+          // Safety net: if the target face still isn't facing up place it there
+          if (riggedTarget !== undefined && value !== riggedTarget) {
+            const forced = getTargetRotation(
+              group,
+              rigidBody.rotation(),
+              riggedTarget
+            );
+            if (forced) {
+              rigidBody.setRotation(
+                {
+                  x: forced.goal.x,
+                  y: forced.goal.y,
+                  z: forced.goal.z,
+                  w: forced.goal.w,
+                },
+                true
+              );
+              value = riggedTarget;
+            }
+          }
           const position = rigidBody.translation();
           const rotation = rigidBody.rotation();
           const transform = {
@@ -123,9 +206,49 @@ export function PhysicsDice({
     [die.id, lockDice]
   );
 
+  /**
+   * Gently steer a rigged die so the target face ends up facing up.
+   * This only kicks in once the die has slowed down at the end of its roll
+   * so the tumble itself is still driven by the real physics simulation.
+   */
+  const assistRoll = useCallback(() => {
+    const riggedTarget = targetRef.current;
+    const rigidBody = rigidBodyRef.current;
+    const group = ref.current;
+    if (
+      riggedTarget === undefined ||
+      !rigidBody ||
+      !group ||
+      lockedRef.current
+    ) {
+      return;
+    }
+    if (performance.now() - mountTimeRef.current < ASSIST_DELAY) {
+      return;
+    }
+    const speed = magnitude(rigidBody.linvel()) + magnitude(rigidBody.angvel());
+    if (speed > ASSIST_START_SPEED || rigidBody.translation().y > 1.5) {
+      return;
+    }
+    const rotation = rigidBody.rotation();
+    const result = getTargetRotation(group, rotation, riggedTarget);
+    if (!result) {
+      return;
+    }
+    const next = new THREE.Quaternion(
+      rotation.x,
+      rotation.y,
+      rotation.z,
+      rotation.w
+    ).slerp(result.goal, ASSIST_RATE);
+    rigidBody.setRotation({ x: next.x, y: next.y, z: next.z, w: next.w }, true);
+    rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }, []);
+
   const handleFrame = useCallback(() => {
+    assistRoll();
     checkRollFinished();
-  }, [checkRollFinished]);
+  }, [assistRoll, checkRollFinished]);
   useFrame(handleFrame);
 
   // Lock the dice when we have a manual transform

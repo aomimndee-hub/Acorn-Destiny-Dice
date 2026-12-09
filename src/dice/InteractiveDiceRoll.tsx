@@ -8,6 +8,7 @@ import { useDiceRollStore } from "./store";
 export function InteractiveDiceRoll() {
   const roll = useDiceRollStore((state) => state.roll);
   const rollThrows = useDiceRollStore((state) => state.rollThrows);
+  const rollTargets = useDiceRollStore((state) => state.rollTargets);
   const finishDieRoll = useDiceRollStore((state) => state.finishDieRoll);
 
   const finishedTransforms = useDiceRollStore((state) => {
@@ -37,6 +38,7 @@ export function InteractiveDiceRoll() {
     <DiceRoll
       roll={roll}
       rollThrows={rollThrows}
+      rollTargets={rollTargets}
       finishedTransforms={finishedTransforms}
       onRollFinished={finishDieRoll}
       Dice={InteractiveDice}
