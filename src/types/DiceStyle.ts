@@ -1,4 +1,5 @@
 export type DiceStyle =
+  | "ACORN"
   | "GALAXY"
   | "GEMSTONE"
   | "GLASS"
