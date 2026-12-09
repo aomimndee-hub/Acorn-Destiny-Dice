@@ -13,6 +13,7 @@ import * as sunsetPreviews from "./sunset";
 import * as walnutPreviews from "./walnut";
 
 const previews: Record<DiceStyle, Record<DiceType, string>> = {
+  ACORN: walnutPreviews,
   GALAXY: galaxyPreviews,
   GEMSTONE: gemstonePreviews,
   GLASS: glassPreviews,
