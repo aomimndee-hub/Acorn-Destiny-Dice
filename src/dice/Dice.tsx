@@ -3,6 +3,7 @@ import { Die } from "../types/Die";
 
 import { DiceMesh } from "../meshes/DiceMesh";
 import { DiceMaterial } from "../materials/DiceMaterial";
+import { AcornSprout } from "../materials/acorn/AcornSprout";
 
 type DiceProps = JSX.IntrinsicElements["group"] & { die: Die };
 
@@ -16,6 +17,7 @@ export const Dice = React.forwardRef<THREE.Group, DiceProps>(
         ref={ref}
       >
         <DiceMaterial diceStyle={die.style} />
+        {die.style === "ACORN" && <AcornSprout />}
         {children}
       </DiceMesh>
     );

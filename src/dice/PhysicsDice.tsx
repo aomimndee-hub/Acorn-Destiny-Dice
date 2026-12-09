@@ -29,8 +29,12 @@ const MAX_ROLL_TIME = 5000;
 const ASSIST_START_SPEED = 1.0;
 /** Wait this long (ms) after the throw before a rigged die gets steered */
 const ASSIST_DELAY = 600;
-/** How much of the remaining rotation is applied every frame (0-1) */
-const ASSIST_RATE = 0.12;
+/** Fastest turning speed (rad/s) while a rigged die is being steered */
+const ASSIST_MAX_TURN_SPEED = 6;
+/** How quickly the turning eases out (higher = faster) */
+const ASSIST_EASE = 6;
+/** Damping applied while steering so the die glides to a natural stop */
+const ASSIST_DAMPING = 8;
 /** Dot product between the target face and "up" needed to finish a rigged roll */
 const ASSIST_ALIGNED_DOT = 0.9995;
 
@@ -126,6 +130,7 @@ export function PhysicsDice({
   const targetRef = useRef(target);
   targetRef.current = target;
   const mountTimeRef = useRef(performance.now());
+  const assistingRef = useRef(false);
   const lockDice = useCallback(() => {
     const rigidBody = rigidBodyRef.current;
     if (rigidBody) {
@@ -211,7 +216,7 @@ export function PhysicsDice({
    * This only kicks in once the die has slowed down at the end of its roll
    * so the tumble itself is still driven by the real physics simulation.
    */
-  const assistRoll = useCallback(() => {
+  const assistRoll = useCallback((delta: number) => {
     const riggedTarget = targetRef.current;
     const rigidBody = rigidBodyRef.current;
     const group = ref.current;
@@ -235,20 +240,42 @@ export function PhysicsDice({
     if (!result) {
       return;
     }
-    const next = new THREE.Quaternion(
+    // Let the die slow down smoothly instead of freezing or sliding on ice
+    if (!assistingRef.current) {
+      assistingRef.current = true;
+      rigidBody.setLinearDamping(ASSIST_DAMPING);
+      rigidBody.setAngularDamping(ASSIST_DAMPING);
+    }
+    // Turn towards the target face with an eased, speed limited rotation
+    const dt = Math.min(delta, 0.05);
+    const current = new THREE.Quaternion(
       rotation.x,
       rotation.y,
       rotation.z,
       rotation.w
-    ).slerp(result.goal, ASSIST_RATE);
-    rigidBody.setRotation({ x: next.x, y: next.y, z: next.z, w: next.w }, true);
-    rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    );
+    const angle = current.angleTo(result.goal);
+    if (angle > 1e-4) {
+      const eased = angle * (1 - Math.exp(-ASSIST_EASE * dt));
+      const step = Math.min(
+        angle,
+        Math.max(Math.min(eased, ASSIST_MAX_TURN_SPEED * dt), 0.4 * dt)
+      );
+      current.rotateTowards(result.goal, step);
+      rigidBody.setRotation(
+        { x: current.x, y: current.y, z: current.z, w: current.w },
+        true
+      );
+    }
   }, []);
 
-  const handleFrame = useCallback(() => {
-    assistRoll();
-    checkRollFinished();
-  }, [assistRoll, checkRollFinished]);
+  const handleFrame = useCallback(
+    (_state: unknown, delta: number) => {
+      assistRoll(delta);
+      checkRollFinished();
+    },
+    [assistRoll, checkRollFinished]
+  );
   useFrame(handleFrame);
 
   // Lock the dice when we have a manual transform
