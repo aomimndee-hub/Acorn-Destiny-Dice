@@ -14,6 +14,7 @@ import * as walnutPreviews from "../previews/walnut";
 import allPreview from "../previews/all.png";
 
 const standardPreviews: Record<DiceStyle, string> = {
+  ACORN: walnutPreviews.D20,
   GALAXY: galaxyPreviews.D20,
   GEMSTONE: gemstonePreviews.D20,
   GLASS: glassPreviews.D20,
@@ -43,6 +44,7 @@ function createStandardSet(style: DiceStyle): DiceSet {
 }
 
 const standardSets = [
+  createStandardSet("ACORN"),
   createStandardSet("GALAXY"),
   createStandardSet("GEMSTONE"),
   createStandardSet("GLASS"),
