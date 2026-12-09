@@ -1,4 +1,5 @@
 import { DiceStyle } from "../types/DiceStyle";
+import { AcornMaterial } from "./acorn/AcornMaterial";
 import { GalaxyMaterial } from "./galaxy/GalaxyMaterial";
 import { GemstoneMaterial } from "./gemstone/GemstoneMaterial";
 import { GlassMaterial } from "./glass/GlassMaterial";
@@ -10,6 +11,8 @@ import { WalnutMaterial } from "./walnut/WalnutMaterial";
 
 export function DiceMaterial({ diceStyle }: { diceStyle: DiceStyle }) {
   switch (diceStyle) {
+    case "ACORN":
+      return <AcornMaterial />;
     case "GALAXY":
       return <GalaxyMaterial />;
     case "GEMSTONE":
