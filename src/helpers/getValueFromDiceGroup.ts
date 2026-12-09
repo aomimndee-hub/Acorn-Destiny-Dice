@@ -19,6 +19,10 @@ export function getValueFromDiceGroup(parent: THREE.Group): number {
   const locators = mesh?.children;
   if (mesh && locators) {
     for (const locator of locators) {
+      // Skip decorations (e.g. the acorn sprout) that are not number locators
+      if (!locator.name.includes("locator")) {
+        continue;
+      }
       // Calculate the dot product between the locator direction and the world up vector
       // The highest dot product will be the locator facing the most up.
       mesh.getWorldPosition(meshPosition);
