@@ -3,15 +3,15 @@
   "version": "3.0.0",
   "manifest_version": 1,
   "author": "Acorn (fork of Owlbear Rodeo Dice, GPL-3.0)",
-  "homepage_url": "https://aomimndee-hub.github.io/Acorn-s-Dice-/",
-  "icon": "https://aomimndee-hub.github.io/Acorn-s-Dice-/icon.svg",
+  "homepage_url": "https://aomimndee-hub.github.io/Acorn-Destiny-Dice/",
+  "icon": "https://aomimndee-hub.github.io/Acorn-Destiny-Dice/icon.svg",
   "description": "3D acorn dice with a DM-only probability lock (fork of Owlbear Rodeo Dice)",
   "action": {
     "title": "Acorn Destiny Dice",
-    "icon": "https://aomimndee-hub.github.io/Acorn-s-Dice-/icon.svg",
-    "popover": "https://aomimndee-hub.github.io/Acorn-s-Dice-/index.html",
+    "icon": "https://aomimndee-hub.github.io/Acorn-Destiny-Dice/icon.svg",
+    "popover": "https://aomimndee-hub.github.io/Acorn-Destiny-Dice/index.html",
     "height": 700,
     "width": 375
   },
-  "background_url": "https://aomimndee-hub.github.io/Acorn-s-Dice-/background.html"
+  "background_url": "https://aomimndee-hub.github.io/Acorn-Destiny-Dice/background.html"
 }
