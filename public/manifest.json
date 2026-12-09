@@ -1,17 +1,17 @@
 {
-  "name": "Dice",
-  "version": "2.0.0",
+  "name": "Acorn Destiny Dice",
+  "version": "3.0.0",
   "manifest_version": 1,
-  "author": "Owlbear Rodeo",
-  "homepage_url": "https://extensions.owlbear.rodeo/dice",
-  "icon": "/logo.png",
-  "description": "Beautiful 3D dice extension for d20 based systems",
+  "author": "Acorn (fork of Owlbear Rodeo Dice, GPL-3.0)",
+  "homepage_url": "https://aomimndee-hub.github.io/Acorn-s-Dice-/",
+  "icon": "https://aomimndee-hub.github.io/Acorn-s-Dice-/icon.svg",
+  "description": "3D acorn dice with a DM-only probability lock (fork of Owlbear Rodeo Dice)",
   "action": {
-    "title": "Dice",
-    "icon": "/icon.svg",
-    "popover": "/",
+    "title": "Acorn Destiny Dice",
+    "icon": "https://aomimndee-hub.github.io/Acorn-s-Dice-/icon.svg",
+    "popover": "https://aomimndee-hub.github.io/Acorn-s-Dice-/index.html",
     "height": 700,
     "width": 375
   },
-  "background_url": "/background.html"
+  "background_url": "https://aomimndee-hub.github.io/Acorn-s-Dice-/background.html"
 }
