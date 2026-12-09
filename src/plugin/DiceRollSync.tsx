@@ -40,11 +40,13 @@ export function DiceRollSync() {
           const transforms = state.roll?.hidden
             ? undefined
             : state.rollTransforms;
+          const targets = state.roll?.hidden ? undefined : state.rollTargets;
           OBR.player.setMetadata({
             [getPluginId("roll")]: state.roll,
             [getPluginId("rollThrows")]: throws,
             [getPluginId("rollValues")]: values,
             [getPluginId("rollTransforms")]: transforms,
+            [getPluginId("rollTargets")]: targets,
           });
         }
       }),

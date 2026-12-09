@@ -7,6 +7,7 @@ export function PlayerDiceRoll({ player }: { player?: Player }) {
   const {
     diceRoll,
     rollThrows,
+    rollTargets,
     finishedRollTransforms,
     finishedRolling,
     transformsRef,
@@ -20,6 +21,7 @@ export function PlayerDiceRoll({ player }: { player?: Player }) {
     <DiceRoll
       roll={diceRoll}
       rollThrows={rollThrows}
+      rollTargets={rollTargets}
       finishedTransforms={finishedRolling ? finishedRollTransforms : undefined}
       transformsRef={transformsRef}
     />

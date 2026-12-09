@@ -17,6 +17,12 @@ export function usePlayerDice(player?: Player) {
       | undefined;
   }, [player]);
 
+  const rollTargets = useMemo(() => {
+    return player?.metadata[getPluginId("rollTargets")] as
+      | Record<string, number>
+      | undefined;
+  }, [player]);
+
   const rollValues = useMemo(() => {
     return player?.metadata[getPluginId("rollValues")] as
       | Record<string, number | null>
@@ -85,6 +91,7 @@ export function usePlayerDice(player?: Player) {
   return {
     diceRoll,
     rollThrows,
+    rollTargets,
     rollValues,
     rollTransforms,
     transformsRef,
