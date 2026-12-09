@@ -131,6 +131,10 @@ function RuleEditor({
         ผลถูกกำหนดก่อนทอย แล้วเต๋า 3D จะตกลงให้หน้านั้นหงายขึ้น
         และตัวเลขที่ใช้นับมาจากหน้าเต๋าจริง d100 คิดเป็นผลรวมทั้งหมด 1–100
       </Typography>
+      <Typography variant="caption" color="text.secondary">
+        กฎรายคนมาก่อนกฎ "ทุกคน" ถ้าไม่อยากให้ DM โดนล็อก ให้เลือก
+        "ตัวฉันเอง (DM)" แล้วเปิดสวิตช์และปิดสวิตช์อีกครั้ง 1 รอบ
+      </Typography>
       <Button onClick={onReset} color="inherit">
         รีเซ็ตกฎนี้
       </Button>
@@ -156,7 +160,7 @@ export function RigControls() {
 
   const targets = useMemo(() => {
     const list: { id: string; name: string }[] = [
-      { id: "*", name: "ผู้เล่นทุกคน" },
+      { id: "*", name: "ทุกคน (รวม DM)" },
     ];
     if (myId) {
       list.push({ id: myId, name: "ตัวฉันเอง (DM)" });
@@ -175,6 +179,11 @@ export function RigControls() {
 
   const rule = rules[target] || DEFAULT_RULE;
   const activeCount = Object.values(rules).filter((r) => r.on).length;
+  const mine = myId ? rules[myId] || rules["*"] : undefined;
+  const mineText =
+    mine && mine.on
+      ? `การทอยของคุณตอนนี้: ${OP_LABELS[mine.op]} ${mine.n} โอกาส ${mine.p}%`
+      : "การทอยของคุณตอนนี้: สุ่มปกติ (ไม่มีกฎที่เปิดอยู่)";
 
   function handleChange(next: RigRule) {
     saveRules({ ...rules, [target]: next });
@@ -216,6 +225,9 @@ export function RigControls() {
               <CloseIcon />
             </IconButton>
           </Stack>
+          <Typography variant="body2" color="text.secondary">
+            {mineText}
+          </Typography>
           <TextField
             select
             size="small"

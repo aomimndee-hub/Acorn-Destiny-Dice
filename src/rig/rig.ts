@@ -25,7 +25,7 @@ export interface RigRule {
   p: number;
 }
 
-/** Rules keyed by player id. The key "*" is used for every player (not the GM) */
+/** Rules keyed by player id. The key "*" is used for everyone without a personal rule */
 export type RigRules = Record<string, RigRule>;
 
 export const DEFAULT_RULE: RigRule = { on: false, op: "le", n: 10, p: 70 };
@@ -217,15 +217,12 @@ export const useRigStore = create<RigState>()((set) => ({
 
 /** The rule that applies to the current player, if any */
 export function getRuleForMe(): RigRule | undefined {
-  const { rules, playerId, role } = useRigStore.getState();
+  const { rules, playerId } = useRigStore.getState();
   if (!playerId) {
     return undefined;
   }
-  const own = rules[playerId];
-  if (own) {
-    return own;
-  }
-  return role === "GM" ? undefined : rules["*"];
+  // A personal rule wins, otherwise the rule for everyone (including the GM)
+  return rules[playerId] || rules["*"];
 }
 
 /** Read the rig rules from the room metadata (with validation) */
