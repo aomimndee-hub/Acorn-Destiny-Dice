@@ -29,12 +29,19 @@ const MAX_ROLL_TIME = 5000;
 const ASSIST_START_SPEED = 1.0;
 /** Wait this long (ms) after the throw before a rigged die gets steered */
 const ASSIST_DELAY = 600;
-/** Fastest turning speed (rad/s) while a rigged die is being steered */
-const ASSIST_MAX_TURN_SPEED = 6;
-/** How quickly the turning eases out (higher = faster) */
-const ASSIST_EASE = 6;
-/** Damping applied while steering so the die glides to a natural stop */
-const ASSIST_DAMPING = 8;
+/** How long (seconds) the final turn takes: base + per radian to turn */
+const ASSIST_BASE_DURATION = 0.45;
+const ASSIST_DURATION_PER_RADIAN = 0.25;
+/** The leftover sliding movement of the die fades out with this time constant */
+const ASSIST_DRIFT_TAU = 0.2;
+/** Inner size of the tray and the top of the floor (see TrayColliders) */
+const TRAY_HALF_X = 0.46;
+const TRAY_HALF_Z = 0.96;
+const FLOOR_TOP = 0.005;
+const TRAY_MARGIN = 0.01;
+/** Rapier body types */
+const BODY_FIXED = 1;
+const BODY_KINEMATIC = 2;
 /** Dot product between the target face and "up" needed to finish a rigged roll */
 const ASSIST_ALIGNED_DOT = 0.9995;
 
@@ -76,6 +83,80 @@ function getTargetRotation(
   bodyQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
   const goal = deltaQuaternion.clone().multiply(bodyQuaternion);
   return { goal, dot };
+}
+
+interface AssistState {
+  startPos: THREE.Vector3;
+  velocity: THREE.Vector3;
+  startQuaternion: THREE.Quaternion;
+  goalQuaternion: THREE.Quaternion;
+  vertices: Float32Array;
+  duration: number;
+  time: number;
+  position: THREE.Vector3;
+}
+
+/** The vertices of the die mesh in the rigid body's coordinate space */
+function getBodyVertices(group: THREE.Group): Float32Array | null {
+  const mesh = group.getObjectByName("dice")?.children[0] as
+    | THREE.Mesh
+    | undefined;
+  const body = group.parent;
+  const attribute = mesh?.geometry?.getAttribute("position");
+  if (!mesh || !body || !attribute) {
+    return null;
+  }
+  body.updateWorldMatrix(true, false);
+  mesh.updateWorldMatrix(true, false);
+  const toBody = new THREE.Matrix4()
+    .copy(body.matrixWorld)
+    .invert()
+    .multiply(mesh.matrixWorld);
+  const stride = attribute.count > 2000 ? Math.ceil(attribute.count / 2000) : 1;
+  const out: number[] = [];
+  const vertex = new THREE.Vector3();
+  for (let i = 0; i < attribute.count; i += stride) {
+    vertex.fromBufferAttribute(attribute, i).applyMatrix4(toBody);
+    out.push(vertex.x, vertex.y, vertex.z);
+  }
+  return new Float32Array(out);
+}
+
+/** The extents of the die vertices when rotated by the quaternion */
+function getExtents(vertices: Float32Array, q: THREE.Quaternion) {
+  const { x, y, z, w } = q;
+  const m00 = 1 - 2 * (y * y + z * z);
+  const m01 = 2 * (x * y - w * z);
+  const m02 = 2 * (x * z + w * y);
+  const m10 = 2 * (x * y + w * z);
+  const m11 = 1 - 2 * (x * x + z * z);
+  const m12 = 2 * (y * z - w * x);
+  const m20 = 2 * (x * z - w * y);
+  const m21 = 2 * (y * z + w * x);
+  const m22 = 1 - 2 * (x * x + y * y);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < vertices.length; i += 3) {
+    const vx = vertices[i];
+    const vy = vertices[i + 1];
+    const vz = vertices[i + 2];
+    const px = m00 * vx + m01 * vy + m02 * vz;
+    const py = m10 * vx + m11 * vy + m12 * vz;
+    const pz = m20 * vx + m21 * vy + m22 * vz;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (pz < minZ) minZ = pz;
+    if (pz > maxZ) maxZ = pz;
+  }
+  return { minX, maxX, minY, minZ, maxZ };
+}
+
+function clampRange(value: number, min: number, max: number) {
+  return min > max ? value : Math.min(max, Math.max(min, value));
 }
 
 type Vector3Array = [number, number, number];
@@ -130,7 +211,9 @@ export function PhysicsDice({
   const targetRef = useRef(target);
   targetRef.current = target;
   const mountTimeRef = useRef(performance.now());
-  const assistingRef = useRef(false);
+  const assistRef = useRef<AssistState | null>(null);
+  const onRollFinishedRef = useRef(onRollFinished);
+  onRollFinishedRef.current = onRollFinished;
   const lockDice = useCallback(() => {
     const rigidBody = rigidBodyRef.current;
     if (rigidBody) {
@@ -144,11 +227,52 @@ export function PhysicsDice({
     }
   }, []);
 
+  /** Put a steered die in its final pose and report the rigged number */
+  const finishAssist = useCallback(() => {
+    const rigidBody = rigidBodyRef.current;
+    const assist = assistRef.current;
+    const riggedTarget = targetRef.current;
+    if (!rigidBody || !assist || riggedTarget === undefined) {
+      return;
+    }
+    if (lockedRef.current) {
+      return;
+    }
+    const q = assist.goalQuaternion;
+    const extents = getExtents(assist.vertices, q);
+    const position = {
+      x: clampRange(
+        assist.position.x,
+        -TRAY_HALF_X - extents.minX + TRAY_MARGIN,
+        TRAY_HALF_X - extents.maxX - TRAY_MARGIN
+      ),
+      y: FLOOR_TOP - extents.minY + 0.001,
+      z: clampRange(
+        assist.position.z,
+        -TRAY_HALF_Z - extents.minZ + TRAY_MARGIN,
+        TRAY_HALF_Z - extents.maxZ - TRAY_MARGIN
+      ),
+    };
+    const rotation = { x: q.x, y: q.y, z: q.z, w: q.w };
+    rigidBody.setBodyType(BODY_FIXED, true);
+    rigidBody.setTranslation(position, true);
+    rigidBody.setRotation(rotation, true);
+    onRollFinishedRef.current?.(die.id, riggedTarget, { position, rotation });
+    lockDice();
+  }, [die.id, lockDice]);
+
   const checkRollFinished = useCallback(
     (ignorePhysics?: boolean) => {
       const rigidBody = rigidBodyRef.current;
       const group = ref.current;
       if (rigidBody && !lockedRef.current && group) {
+        // While a rigged die is being steered the assist finishes the roll
+        if (assistRef.current) {
+          if (ignorePhysics) {
+            finishAssist();
+          }
+          return;
+        }
         // Get the total speed for the dice
         const linVel = rigidBody.linvel();
         const angVel = rigidBody.angvel();
@@ -208,66 +332,108 @@ export function PhysicsDice({
         }
       }
     },
-    [die.id, lockDice]
+    [die.id, lockDice, finishAssist]
   );
 
   /**
-   * Gently steer a rigged die so the target face ends up facing up.
-   * This only kicks in once the die has slowed down at the end of its roll
-   * so the tumble itself is still driven by the real physics simulation.
+   * Smoothly turn a rigged die so the target face ends up facing up.
+   * Once the die has slowed down at the end of its roll the physics body is
+   * switched to kinematic and glided into its final pose: the turn is eased,
+   * the leftover sliding fades out and the die always rests on the tray floor
+   * so nothing rubs against the floor or fights with the physics engine.
    */
-  const assistRoll = useCallback((delta: number) => {
-    const riggedTarget = targetRef.current;
-    const rigidBody = rigidBodyRef.current;
-    const group = ref.current;
-    if (
-      riggedTarget === undefined ||
-      !rigidBody ||
-      !group ||
-      lockedRef.current
-    ) {
-      return;
-    }
-    if (performance.now() - mountTimeRef.current < ASSIST_DELAY) {
-      return;
-    }
-    const speed = magnitude(rigidBody.linvel()) + magnitude(rigidBody.angvel());
-    if (speed > ASSIST_START_SPEED || rigidBody.translation().y > 1.5) {
-      return;
-    }
-    const rotation = rigidBody.rotation();
-    const result = getTargetRotation(group, rotation, riggedTarget);
-    if (!result) {
-      return;
-    }
-    // Let the die slow down smoothly instead of freezing or sliding on ice
-    if (!assistingRef.current) {
-      assistingRef.current = true;
-      rigidBody.setLinearDamping(ASSIST_DAMPING);
-      rigidBody.setAngularDamping(ASSIST_DAMPING);
-    }
-    // Turn towards the target face with an eased, speed limited rotation
-    const dt = Math.min(delta, 0.05);
-    const current = new THREE.Quaternion(
-      rotation.x,
-      rotation.y,
-      rotation.z,
-      rotation.w
-    );
-    const angle = current.angleTo(result.goal);
-    if (angle > 1e-4) {
-      const eased = angle * (1 - Math.exp(-ASSIST_EASE * dt));
-      const step = Math.min(
-        angle,
-        Math.max(Math.min(eased, ASSIST_MAX_TURN_SPEED * dt), 0.4 * dt)
+  const assistRoll = useCallback(
+    (delta: number) => {
+      const riggedTarget = targetRef.current;
+      const rigidBody = rigidBodyRef.current;
+      const group = ref.current;
+      if (
+        riggedTarget === undefined ||
+        !rigidBody ||
+        !group ||
+        lockedRef.current
+      ) {
+        return;
+      }
+
+      let assist = assistRef.current;
+      if (!assist) {
+        if (performance.now() - mountTimeRef.current < ASSIST_DELAY) {
+          return;
+        }
+        const speed =
+          magnitude(rigidBody.linvel()) + magnitude(rigidBody.angvel());
+        if (speed > ASSIST_START_SPEED || rigidBody.translation().y > 1.5) {
+          return;
+        }
+        const rotation = rigidBody.rotation();
+        const result = getTargetRotation(group, rotation, riggedTarget);
+        const vertices = getBodyVertices(group);
+        if (!result || !vertices) {
+          return;
+        }
+        const position = rigidBody.translation();
+        const linvel = rigidBody.linvel();
+        const startQuaternion = new THREE.Quaternion(
+          rotation.x,
+          rotation.y,
+          rotation.z,
+          rotation.w
+        );
+        const angle = startQuaternion.angleTo(result.goal);
+        assist = {
+          startPos: new THREE.Vector3(position.x, position.y, position.z),
+          velocity: new THREE.Vector3(linvel.x, 0, linvel.z),
+          startQuaternion,
+          goalQuaternion: result.goal,
+          vertices,
+          duration:
+            ASSIST_BASE_DURATION + angle * ASSIST_DURATION_PER_RADIAN,
+          time: 0,
+          position: new THREE.Vector3(position.x, position.y, position.z),
+        };
+        assistRef.current = assist;
+        rigidBody.setBodyType(BODY_KINEMATIC, true);
+        return;
+      }
+
+      const dt = Math.min(delta, 0.05);
+      assist.time += dt;
+      const u = Math.min(1, assist.time / assist.duration);
+      const eased = u * u * (3 - 2 * u);
+      const q = assist.startQuaternion
+        .clone()
+        .slerp(assist.goalQuaternion, eased);
+      const extents = getExtents(assist.vertices, q);
+
+      // The leftover sliding of the die fades out smoothly
+      const drift =
+        ASSIST_DRIFT_TAU * (1 - Math.exp(-assist.time / ASSIST_DRIFT_TAU));
+      const x = clampRange(
+        assist.startPos.x + assist.velocity.x * drift,
+        -TRAY_HALF_X - extents.minX + TRAY_MARGIN,
+        TRAY_HALF_X - extents.maxX - TRAY_MARGIN
       );
-      current.rotateTowards(result.goal, step);
-      rigidBody.setRotation(
-        { x: current.x, y: current.y, z: current.z, w: current.w },
-        true
+      const z = clampRange(
+        assist.startPos.z + assist.velocity.z * drift,
+        -TRAY_HALF_Z - extents.minZ + TRAY_MARGIN,
+        TRAY_HALF_Z - extents.maxZ - TRAY_MARGIN
       );
-    }
-  }, []);
+      // Keep the lowest corner of the die just touching the floor
+      const floorY = FLOOR_TOP - extents.minY + 0.001;
+      const y =
+        assist.position.y + (floorY - assist.position.y) * (1 - Math.exp(-25 * dt));
+      assist.position.set(x, y, z);
+
+      rigidBody.setNextKinematicTranslation(assist.position);
+      rigidBody.setNextKinematicRotation(q);
+
+      if (assist.time >= assist.duration) {
+        finishAssist();
+      }
+    },
+    [finishAssist]
+  );
 
   const handleFrame = useCallback(
     (_state: unknown, delta: number) => {
