@@ -579,4 +579,69 @@ export function PhysicsDice({
     }, MAX_ROLL_TIME);
 
     return () => {
-      clearTime
+      clearTimeout(timeout);
+    };
+  }, [checkRollFinished]);
+
+  const listener = useAudioListener();
+  const lastAudioTimeRef = useRef(0);
+  const handleCollision = useCallback(
+    ({ rigidBodyObject }: CollisionEnterPayload) => {
+      if (performance.now() - lastAudioTimeRef.current < AUDIO_COOLDOWN) {
+        return;
+      }
+      const group = ref.current;
+      // TODO: remove conditional when this gets merged https://github.com/pmndrs/react-three-rapier/pull/151/commits
+      const physicalMaterial: PhysicalMaterial =
+        rigidBodyObject?.userData?.material || "LEATHER";
+      const linvel = rigidBodyRef.current?.linvel();
+      if (group && physicalMaterial && linvel) {
+        const speed = magnitude(linvel);
+        const weightClass = getDieWeightClass(die);
+        const buffer = getNextBuffer(weightClass, physicalMaterial);
+        if (buffer && listener) {
+          const sound = new THREE.PositionalAudio(listener);
+          sound.setBuffer(buffer);
+          sound.setRefDistance(3);
+          sound.play();
+          // Modulate sound volume based off of the speed of the colliding dice
+          sound.setVolume(Math.min(speed / 5, 1));
+          sound.onEnded = () => {
+            group.remove(sound);
+          };
+          group.add(sound);
+          lastAudioTimeRef.current = performance.now();
+        }
+      }
+    },
+    []
+  );
+
+  const userData = useMemo(
+    () => ({ material: "DICE", dieId: die.id }),
+    [die.id]
+  );
+
+  return (
+    <RigidBody
+      // Increase gravity on the dice to offset the non-standard dice size.
+      // Dice are around 10x larger then they should be to account for
+      // physics errors when shown at proper size.
+      gravityScale={2}
+      density={getDieDensity(die)}
+      friction={0.1}
+      position={position}
+      rotation={rotation}
+      linearVelocity={linearVelocity}
+      angularVelocity={angularVelocity}
+      ref={rigidBodyRef}
+      onCollisionEnter={handleCollision}
+      userData={userData}
+    >
+      <group ref={ref} {...props}>
+        <DiceCollider diceType={die.type} />
+        {children}
+      </group>
+    </RigidBody>
+  );
+}
