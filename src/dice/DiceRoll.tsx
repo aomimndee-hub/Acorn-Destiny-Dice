@@ -8,6 +8,7 @@ import { DiceTransform } from "../types/DiceTransform";
 import { Die } from "../types/Die";
 import { Dice as DefaultDice } from "./Dice";
 import { PhysicsDice } from "./PhysicsDice";
+import { RollPredictor } from "../rig/RollPredictor";
 import { useDebugStore } from "../debug/store";
 
 export function DiceRoll({
@@ -86,6 +87,14 @@ export function DiceRoll({
     // We need to re-create the physics world on every new roll as the dice
     // networking relies on the deterministic nature of Rapier when given the
     // same inputs and using the same number of update timesteps.
+    // The dice that are rigged and still being simulated
+    const riggedIds = (dice || [])
+      .filter(
+        (die) =>
+          rollTargets?.[die.id] !== undefined &&
+          !transformsRef?.current?.[die.id]
+      )
+      .map((die) => die.id);
     return (
       <Physics
         colliders={false}
@@ -96,6 +105,7 @@ export function DiceRoll({
         paused={paused}
       >
         <TrayColliders />
+        {riggedIds.length > 0 && <RollPredictor expectedIds={riggedIds} />}
         {dice?.map((die) => {
           const dieThrow = rollThrows[die.id];
           // Use a fixed transform if we have it
