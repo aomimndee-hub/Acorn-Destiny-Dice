@@ -17,6 +17,7 @@ import { getDieDensity } from "../helpers/getDieDensity";
 import { DiceThrow } from "../types/DiceThrow";
 import { DiceTransform } from "../types/DiceTransform";
 import { DiceCollider } from "../colliders/DiceCollider";
+import { BodyLocator, rigRegistry } from "../rig/predict";
 
 /** Minium linear and angular speed before the dice roll is considered finished */
 const MIN_ROLL_FINISHED_SPEED = 0.005;
@@ -27,6 +28,8 @@ const MAX_ROLL_TIME = 5000;
 
 /** Only start steering a rigged die once it is moving slower than this */
 const ASSIST_START_SPEED = 1.0;
+/** Fallback: only steer a relabelled die that is almost stopped */
+const ASSIST_FALLBACK_SPEED = 0.02;
 /** Wait this long (ms) after the throw before a rigged die gets steered */
 const ASSIST_DELAY = 600;
 /** How long (seconds) the final turn takes: base + per radian to turn */
@@ -122,6 +125,33 @@ function getBodyVertices(group: THREE.Group): Float32Array | null {
   return new Float32Array(out);
 }
 
+/** Positions of the number locators relative to the die center in the body frame */
+function getBodyLocators(group: THREE.Group): BodyLocator[] | null {
+  const mesh = group.getObjectByName("dice")?.children[0];
+  const body = group.parent;
+  if (!mesh || !body) {
+    return null;
+  }
+  body.updateWorldMatrix(true, false);
+  mesh.updateWorldMatrix(true, true);
+  const toBody = new THREE.Matrix4().copy(body.matrixWorld).invert();
+  const center = new THREE.Vector3()
+    .setFromMatrixPosition(mesh.matrixWorld)
+    .applyMatrix4(toBody);
+  const locators: BodyLocator[] = [];
+  for (const locator of mesh.children) {
+    if (!locator.name.includes("locator")) {
+      continue;
+    }
+    const position = new THREE.Vector3()
+      .setFromMatrixPosition(locator.matrixWorld)
+      .applyMatrix4(toBody)
+      .sub(center);
+    locators.push({ value: parseInt(locator.name.slice(12)), position });
+  }
+  return locators.length > 0 ? locators : null;
+}
+
 /** The extents of the die vertices when rotated by the quaternion */
 function getExtents(vertices: Float32Array, q: THREE.Quaternion) {
   const { x, y, z, w } = q;
@@ -212,6 +242,11 @@ export function PhysicsDice({
   targetRef.current = target;
   const mountTimeRef = useRef(performance.now());
   const assistRef = useRef<AssistState | null>(null);
+  // "pending" until the roll has been predicted, then "ok" if the die has been
+  // relabelled to land on the target number or "failed" if that wasn't possible
+  const predictionRef = useRef<"pending" | "ok" | "failed">("pending");
+  // The rotation (in the body frame) applied to the visuals of the die
+  const relabelRef = useRef<THREE.Quaternion | null>(null);
   const onRollFinishedRef = useRef(onRollFinished);
   onRollFinishedRef.current = onRollFinished;
   const lockDice = useCallback(() => {
@@ -257,7 +292,15 @@ export function PhysicsDice({
     rigidBody.setBodyType(BODY_FIXED, true);
     rigidBody.setTranslation(position, true);
     rigidBody.setRotation(rotation, true);
-    onRollFinishedRef.current?.(die.id, riggedTarget, { position, rotation });
+    // The visuals can be rotated relative to the body so the final transform
+    // has to include that rotation
+    const visual = relabelRef.current
+      ? q.clone().multiply(relabelRef.current)
+      : q;
+    onRollFinishedRef.current?.(die.id, riggedTarget, {
+      position,
+      rotation: { x: visual.x, y: visual.y, z: visual.z, w: visual.w },
+    });
     lockDice();
   }, [die.id, lockDice]);
 
@@ -281,7 +324,11 @@ export function PhysicsDice({
         const validPosition = rigidBody.translation().y < 1.5;
         const riggedTarget = targetRef.current;
         // A rigged die isn't finished until the target face is facing up
-        if (!ignorePhysics && riggedTarget !== undefined) {
+        if (
+          !ignorePhysics &&
+          riggedTarget !== undefined &&
+          predictionRef.current !== "ok"
+        ) {
           const aligned = getTargetRotation(
             group,
             rigidBody.rotation(),
@@ -318,13 +365,22 @@ export function PhysicsDice({
           }
           const position = rigidBody.translation();
           const rotation = rigidBody.rotation();
+          // The visuals can be rotated relative to the body (rigged dice)
+          const visual = relabelRef.current
+            ? new THREE.Quaternion(
+                rotation.x,
+                rotation.y,
+                rotation.z,
+                rotation.w
+              ).multiply(relabelRef.current)
+            : rotation;
           const transform = {
             position: { x: position.x, y: position.y, z: position.z },
             rotation: {
-              x: rotation.x,
-              y: rotation.y,
-              z: rotation.z,
-              w: rotation.w,
+              x: visual.x,
+              y: visual.y,
+              z: visual.z,
+              w: visual.w,
             },
           };
           onRollFinished?.(die.id, value, transform);
@@ -363,7 +419,20 @@ export function PhysicsDice({
         }
         const speed =
           magnitude(rigidBody.linvel()) + magnitude(rigidBody.angvel());
-        if (speed > ASSIST_START_SPEED || rigidBody.translation().y > 1.5) {
+        if (predictionRef.current === "ok") {
+          // The die was relabelled to land on the target number. Only step in
+          // as a fallback if it still ended up on the wrong number.
+          if (speed > ASSIST_FALLBACK_SPEED) {
+            return;
+          }
+          if (getValueFromDiceGroup(group) === riggedTarget) {
+            return;
+          }
+        } else if (
+          predictionRef.current === "pending" ||
+          speed > ASSIST_START_SPEED ||
+          rigidBody.translation().y > 1.5
+        ) {
           return;
         }
         const rotation = rigidBody.rotation();
@@ -444,6 +513,55 @@ export function PhysicsDice({
   );
   useFrame(handleFrame);
 
+  // Register rigged dice so the roll can be predicted and the die relabelled
+  useEffect(() => {
+    if (target === undefined || fixedTransform) {
+      return;
+    }
+    rigRegistry.set(die.id, {
+      id: die.id,
+      target,
+      getBody: () => rigidBodyRef.current,
+      getLocators: () => (ref.current ? getBodyLocators(ref.current) : null),
+      apply: (symmetry) => {
+        const group = ref.current;
+        if (symmetry && group) {
+          const dice = group.getObjectByName("dice");
+          const body = group.parent;
+          const parent = dice?.parent;
+          if (!dice || !body || !parent) {
+            predictionRef.current = "failed";
+            return;
+          }
+          // Convert the symmetry from the body frame to the frame of the visuals
+          body.updateWorldMatrix(true, false);
+          parent.updateWorldMatrix(true, false);
+          const toBody = new THREE.Matrix4()
+            .copy(body.matrixWorld)
+            .invert()
+            .multiply(parent.matrixWorld);
+          const frame = new THREE.Quaternion();
+          toBody.decompose(new THREE.Vector3(), frame, new THREE.Vector3());
+          const local = frame
+            .clone()
+            .invert()
+            .multiply(symmetry)
+            .multiply(frame);
+          dice.quaternion.premultiply(local);
+          dice.position.applyQuaternion(local);
+          relabelRef.current = symmetry.clone();
+        }
+        predictionRef.current = "ok";
+      },
+      fail: () => {
+        predictionRef.current = "failed";
+      },
+    });
+    return () => {
+      rigRegistry.delete(die.id);
+    };
+  }, []);
+
   // Lock the dice when we have a manual transform
   useEffect(() => {
     if (fixedTransform) {
@@ -461,69 +579,4 @@ export function PhysicsDice({
     }, MAX_ROLL_TIME);
 
     return () => {
-      clearTimeout(timeout);
-    };
-  }, [checkRollFinished]);
-
-  const listener = useAudioListener();
-  const lastAudioTimeRef = useRef(0);
-  const handleCollision = useCallback(
-    ({ rigidBodyObject }: CollisionEnterPayload) => {
-      if (performance.now() - lastAudioTimeRef.current < AUDIO_COOLDOWN) {
-        return;
-      }
-      const group = ref.current;
-      // TODO: remove conditional when this gets merged https://github.com/pmndrs/react-three-rapier/pull/151/commits
-      const physicalMaterial: PhysicalMaterial =
-        rigidBodyObject?.userData?.material || "LEATHER";
-      const linvel = rigidBodyRef.current?.linvel();
-      if (group && physicalMaterial && linvel) {
-        const speed = magnitude(linvel);
-        const weightClass = getDieWeightClass(die);
-        const buffer = getNextBuffer(weightClass, physicalMaterial);
-        if (buffer && listener) {
-          const sound = new THREE.PositionalAudio(listener);
-          sound.setBuffer(buffer);
-          sound.setRefDistance(3);
-          sound.play();
-          // Modulate sound volume based off of the speed of the colliding dice
-          sound.setVolume(Math.min(speed / 5, 1));
-          sound.onEnded = () => {
-            group.remove(sound);
-          };
-          group.add(sound);
-          lastAudioTimeRef.current = performance.now();
-        }
-      }
-    },
-    []
-  );
-
-  const userData = useMemo(
-    () => ({ material: "DICE", dieId: die.id }),
-    [die.id]
-  );
-
-  return (
-    <RigidBody
-      // Increase gravity on the dice to offset the non-standard dice size.
-      // Dice are around 10x larger then they should be to account for
-      // physics errors when shown at proper size.
-      gravityScale={2}
-      density={getDieDensity(die)}
-      friction={0.1}
-      position={position}
-      rotation={rotation}
-      linearVelocity={linearVelocity}
-      angularVelocity={angularVelocity}
-      ref={rigidBodyRef}
-      onCollisionEnter={handleCollision}
-      userData={userData}
-    >
-      <group ref={ref} {...props}>
-        <DiceCollider diceType={die.type} />
-        {children}
-      </group>
-    </RigidBody>
-  );
-}
+      clearTime
