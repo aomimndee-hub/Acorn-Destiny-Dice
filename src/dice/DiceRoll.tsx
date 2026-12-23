@@ -9,6 +9,7 @@ import { Die } from "../types/Die";
 import { Dice as DefaultDice } from "./Dice";
 import { PhysicsDice } from "./PhysicsDice";
 import { RollPredictor } from "../rig/RollPredictor";
+import { PHYSICS_TIME_STEP } from "../rig/predict";
 import { useDebugStore } from "../debug/store";
 
 export function DiceRoll({
@@ -99,7 +100,7 @@ export function DiceRoll({
       <Physics
         colliders={false}
         interpolate={false}
-        timeStep={1 / 120}
+        timeStep={PHYSICS_TIME_STEP}
         debug={allowPhysicsDebug}
         updateLoop="independent"
         paused={paused}

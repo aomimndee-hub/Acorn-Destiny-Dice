@@ -7,6 +7,15 @@ export interface BodyLocator {
   position: THREE.Vector3;
 }
 
+/**
+ * A movement of the visuals inside the rigid body frame that leaves the
+ * silhouette of the die unchanged: rotate first, then move by `offset`.
+ */
+export interface Relabel {
+  rotation: THREE.Quaternion;
+  offset: THREE.Vector3;
+}
+
 /** A rigged die that is registered so the roll can be predicted */
 export interface RigEntry {
   id: string;
@@ -14,16 +23,18 @@ export interface RigEntry {
   getBody: () => RapierRigidBody | null;
   getLocators: () => BodyLocator[] | null;
   /**
-   * Called with the rotation (in the rigid body frame) that relabels the die
+   * Called with the movement (in the rigid body frame) that relabels the die
    * or with `null` when the die already lands on the right number.
    */
-  apply: (symmetry: THREE.Quaternion | null) => void;
+  apply: (relabel: Relabel | null) => void;
   /** Called when the prediction isn't possible */
   fail: () => void;
 }
 
 export const rigRegistry = new Map<string, RigEntry>();
 
+/** Timestep (seconds) of the dice physics, shared with the prediction */
+export const PHYSICS_TIME_STEP = 1 / 120;
 /** Run at most this many physics steps (1/120 s each) when predicting */
 const MAX_STEPS = 120 * 6;
 /** The roll is considered finished when everything is slower than this */
@@ -62,64 +73,100 @@ function makeBasis(a: THREE.Vector3, b: THREE.Vector3): THREE.Matrix4 {
 }
 
 /**
- * Find a rotation that is a symmetry of the die (it maps the set of number
- * locators onto itself) and moves the locator `from` onto the locator `to`.
- * Rotating the visuals of a die by a symmetry keeps its silhouette exactly
- * the same so the die rolls identically but shows other numbers.
+ * All the rotations that map the die's shape onto itself. They are computed
+ * from the corners of the collider because the number locators are placed by
+ * hand and are too uneven to be mapped onto each other.
  */
-export function findSymmetry(
-  locators: BodyLocator[],
-  from: number,
-  to: number
-): THREE.Quaternion | null {
-  if (from === to) {
-    return new THREE.Quaternion();
+export function getShapeSymmetries(vertices: Float32Array): Relabel[] {
+  const corners: THREE.Vector3[] = [];
+  for (let i = 0; i + 2 < vertices.length; i += 3) {
+    corners.push(
+      new THREE.Vector3(vertices[i], vertices[i + 1], vertices[i + 2])
+    );
   }
-  const dirs = locators.map((l) => l.position.clone().normalize());
-  const dFrom = dirs[from];
-  const dTo = dirs[to];
+  if (corners.length < 3) {
+    return [];
+  }
+  // The origin of the die isn't always its center (e.g. the D4)
+  const center = new THREE.Vector3();
+  corners.forEach((c) => center.add(c));
+  center.divideScalar(corners.length);
+  corners.forEach((c) => c.sub(center));
+  const size = Math.max(...corners.map((c) => c.length()));
+  const tolerance = size * 0.03;
 
-  // Pick a reference locator close to the "from" locator
-  let ref = -1;
+  // Any rotation is defined by where it moves two non-parallel corners
+  const a = corners[0];
+  const b = corners.find(
+    (c) => Math.abs(c.dot(a)) < 0.95 * c.length() * a.length()
+  );
+  if (!b) {
+    return [];
+  }
+  const inverseBasis = makeBasis(a, b).invert();
+  const distance = a.distanceTo(b);
+  const symmetries: Relabel[] = [];
+  const v = new THREE.Vector3();
+  for (const c of corners) {
+    if (Math.abs(c.length() - a.length()) > tolerance) {
+      continue;
+    }
+    for (const d of corners) {
+      if (
+        d === c ||
+        Math.abs(d.length() - b.length()) > tolerance ||
+        Math.abs(c.distanceTo(d) - distance) > tolerance
+      ) {
+        continue;
+      }
+      const q = new THREE.Quaternion().setFromRotationMatrix(
+        makeBasis(c, d).multiply(inverseBasis)
+      );
+      const valid = corners.every((corner) => {
+        v.copy(corner).applyQuaternion(q);
+        return corners.some((other) => other.distanceTo(v) < tolerance);
+      });
+      if (valid) {
+        const offset = center.clone().sub(v.copy(center).applyQuaternion(q));
+        symmetries.push({ rotation: q, offset });
+      }
+    }
+  }
+  return symmetries;
+}
+
+/**
+ * Find a symmetry of the die that makes the locator `target` face up when the
+ * body has the rotation `finalRotation`. Rotating the visuals of a die by a
+ * symmetry keeps its silhouette the same so the die rolls identically but
+ * shows other numbers.
+ */
+export function findRelabel(
+  locators: BodyLocator[],
+  symmetries: Relabel[],
+  finalRotation: THREE.Quaternion,
+  target: number
+): Relabel | null {
+  const v = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  let best: Relabel | null = null;
   let bestDot = -2;
-  dirs.forEach((d, i) => {
-    if (i === from) {
-      return;
+  for (const symmetry of symmetries) {
+    q.copy(finalRotation).multiply(symmetry.rotation);
+    if (getTopLocatorIndex(locators, q) !== target) {
+      continue;
     }
-    const dot = d.dot(dFrom);
-    if (Math.abs(dot) > 0.999) {
-      return;
-    }
+    const dot = v
+      .copy(locators[target].position)
+      .normalize()
+      .applyQuaternion(q)
+      .dot(up);
     if (dot > bestDot) {
       bestDot = dot;
-      ref = i;
-    }
-  });
-  if (ref < 0) {
-    return null;
-  }
-
-  const basisFromInverse = makeBasis(dFrom, dirs[ref]).invert();
-  for (let j = 0; j < dirs.length; j++) {
-    if (j === to) {
-      continue;
-    }
-    if (Math.abs(dirs[j].dot(dTo) - bestDot) > 0.01) {
-      continue;
-    }
-    const rotationMatrix = makeBasis(dTo, dirs[j]).multiply(basisFromInverse);
-    const q = new THREE.Quaternion().setFromRotationMatrix(rotationMatrix);
-    // Make sure every locator ends up on another locator
-    const v = new THREE.Vector3();
-    const valid = dirs.every((d) => {
-      v.copy(d).applyQuaternion(q);
-      return dirs.some((other) => other.dot(v) > 0.99);
-    });
-    if (valid) {
-      return q;
+      best = symmetry;
     }
   }
-  return null;
+  return best;
 }
 
 /**
@@ -136,6 +183,10 @@ export function predictAndRelabel(
   const raw = typeof world?.raw === "function" ? world.raw() : world;
   const clone = rapier.World.restoreSnapshot(raw.takeSnapshot());
   try {
+    // The real world only gets its timestep on its first step, which hasn't
+    // happened yet. Without this the copy runs at Rapier's default of 1/60 s
+    // and ends up somewhere else than the real roll.
+    clone.timestep = PHYSICS_TIME_STEP;
     let calm = 0;
     for (let step = 0; step < MAX_STEPS; step++) {
       clone.step();
@@ -179,11 +230,12 @@ export function predictAndRelabel(
       } else if (naturalIndex === targetIndex) {
         entry.apply(null);
       } else {
-        // The locator with the target number must end up where the natural
-        // locator is, so rotate the visuals by a symmetry that does that.
-        const symmetry = findSymmetry(locators, targetIndex, naturalIndex);
-        if (symmetry) {
-          entry.apply(symmetry);
+        const vertices = finalBody.collider(0)?.vertices();
+        const relabel = vertices
+          ? findRelabel(locators, getShapeSymmetries(vertices), q, targetIndex)
+          : null;
+        if (relabel) {
+          entry.apply(relabel);
         } else {
           entry.fail();
         }
