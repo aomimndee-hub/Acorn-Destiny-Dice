@@ -17,7 +17,7 @@ import { getDieDensity } from "../helpers/getDieDensity";
 import { DiceThrow } from "../types/DiceThrow";
 import { DiceTransform } from "../types/DiceTransform";
 import { DiceCollider } from "../colliders/DiceCollider";
-import { BodyLocator, rigRegistry } from "../rig/predict";
+import { BodyLocator, Relabel, rigRegistry } from "../rig/predict";
 
 /** Minium linear and angular speed before the dice roll is considered finished */
 const MIN_ROLL_FINISHED_SPEED = 0.005;
@@ -185,6 +185,29 @@ function getExtents(vertices: Float32Array, q: THREE.Quaternion) {
   return { minX, maxX, minY, minZ, maxZ };
 }
 
+/** The transform of the visuals of a die, which can be moved inside the body */
+function getVisualTransform(
+  position: { x: number; y: number; z: number },
+  rotation: { x: number; y: number; z: number; w: number },
+  relabel: Relabel | null
+): DiceTransform {
+  const p = new THREE.Vector3(position.x, position.y, position.z);
+  const q = new THREE.Quaternion(
+    rotation.x,
+    rotation.y,
+    rotation.z,
+    rotation.w
+  );
+  if (relabel) {
+    p.add(relabel.offset.clone().applyQuaternion(q));
+    q.multiply(relabel.rotation);
+  }
+  return {
+    position: { x: p.x, y: p.y, z: p.z },
+    rotation: { x: q.x, y: q.y, z: q.z, w: q.w },
+  };
+}
+
 function clampRange(value: number, min: number, max: number) {
   return min > max ? value : Math.min(max, Math.max(min, value));
 }
@@ -245,8 +268,8 @@ export function PhysicsDice({
   // "pending" until the roll has been predicted, then "ok" if the die has been
   // relabelled to land on the target number or "failed" if that wasn't possible
   const predictionRef = useRef<"pending" | "ok" | "failed">("pending");
-  // The rotation (in the body frame) applied to the visuals of the die
-  const relabelRef = useRef<THREE.Quaternion | null>(null);
+  // The movement (in the body frame) applied to the visuals of the die
+  const relabelRef = useRef<Relabel | null>(null);
   const onRollFinishedRef = useRef(onRollFinished);
   onRollFinishedRef.current = onRollFinished;
   const lockDice = useCallback(() => {
@@ -292,15 +315,11 @@ export function PhysicsDice({
     rigidBody.setBodyType(BODY_FIXED, true);
     rigidBody.setTranslation(position, true);
     rigidBody.setRotation(rotation, true);
-    // The visuals can be rotated relative to the body so the final transform
-    // has to include that rotation
-    const visual = relabelRef.current
-      ? q.clone().multiply(relabelRef.current)
-      : q;
-    onRollFinishedRef.current?.(die.id, riggedTarget, {
-      position,
-      rotation: { x: visual.x, y: visual.y, z: visual.z, w: visual.w },
-    });
+    onRollFinishedRef.current?.(
+      die.id,
+      riggedTarget,
+      getVisualTransform(position, rotation, relabelRef.current)
+    );
     lockDice();
   }, [die.id, lockDice]);
 
@@ -363,26 +382,11 @@ export function PhysicsDice({
               value = riggedTarget;
             }
           }
-          const position = rigidBody.translation();
-          const rotation = rigidBody.rotation();
-          // The visuals can be rotated relative to the body (rigged dice)
-          const visual = relabelRef.current
-            ? new THREE.Quaternion(
-                rotation.x,
-                rotation.y,
-                rotation.z,
-                rotation.w
-              ).multiply(relabelRef.current)
-            : rotation;
-          const transform = {
-            position: { x: position.x, y: position.y, z: position.z },
-            rotation: {
-              x: visual.x,
-              y: visual.y,
-              z: visual.z,
-              w: visual.w,
-            },
-          };
+          const transform = getVisualTransform(
+            rigidBody.translation(),
+            rigidBody.rotation(),
+            relabelRef.current
+          );
           onRollFinished?.(die.id, value, transform);
           lockDice();
         }
@@ -523,9 +527,9 @@ export function PhysicsDice({
       target,
       getBody: () => rigidBodyRef.current,
       getLocators: () => (ref.current ? getBodyLocators(ref.current) : null),
-      apply: (symmetry) => {
+      apply: (relabel) => {
         const group = ref.current;
-        if (symmetry && group) {
+        if (relabel && group) {
           const dice = group.getObjectByName("dice");
           const body = group.parent;
           const parent = dice?.parent;
@@ -533,23 +537,22 @@ export function PhysicsDice({
             predictionRef.current = "failed";
             return;
           }
-          // Convert the symmetry from the body frame to the frame of the visuals
+          // Convert the movement from the body frame to the frame of the visuals
           body.updateWorldMatrix(true, false);
           parent.updateWorldMatrix(true, false);
           const toBody = new THREE.Matrix4()
             .copy(body.matrixWorld)
             .invert()
             .multiply(parent.matrixWorld);
-          const frame = new THREE.Quaternion();
-          toBody.decompose(new THREE.Vector3(), frame, new THREE.Vector3());
-          const local = frame
-            .clone()
-            .invert()
-            .multiply(symmetry)
-            .multiply(frame);
-          dice.quaternion.premultiply(local);
-          dice.position.applyQuaternion(local);
-          relabelRef.current = symmetry.clone();
+          const move = new THREE.Matrix4().compose(
+            relabel.offset,
+            relabel.rotation,
+            new THREE.Vector3(1, 1, 1)
+          );
+          dice.applyMatrix4(
+            toBody.clone().invert().multiply(move).multiply(toBody)
+          );
+          relabelRef.current = relabel;
         }
         predictionRef.current = "ok";
       },
